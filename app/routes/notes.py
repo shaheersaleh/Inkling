@@ -3,9 +3,9 @@ from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 from app.models import Note, Subject
 from app import db
-from app.services.text_extraction import TextExtractionService
+from app.services.text_extraction import TextExtractionService, TextExtractionError
 from app.services.ai_classification import SubjectClassificationService
-from app.services.vector_embeddings import VectorEmbeddingService
+from app.services.vector_embeddings import VectorEmbeddingService, MIN_SEARCH_SCORE
 import os
 import logging
 from datetime import datetime
@@ -53,6 +53,28 @@ def save_uploaded_file(file, user_id, subject_name=None):
         return file_path, relative_path
     return None, None
 
+def text_matches(query):
+    """Build a filter for notes whose title or content contains the query"""
+    return Note.title.contains(query) | Note.content.contains(query)
+
+def remove_note_data(note_id, image_path):
+    """Remove a deleted note's embeddings, and its image if no other note uses it.
+
+    Call this after the note has been deleted from the database.
+    """
+    vector_service.remove_note_embeddings(note_id)
+    
+    # One uploaded photo can be shared by several notes
+    if not image_path or Note.query.filter_by(original_image_path=image_path).first():
+        return
+    
+    full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], image_path)
+    try:
+        if os.path.exists(full_path):
+            os.remove(full_path)
+    except OSError as e:
+        logging.error(f"Could not remove image {full_path}: {e}")
+
 @notes_bp.route('/notes')
 @login_required
 def list_notes():
@@ -73,20 +95,15 @@ def list_notes():
             search_results = vector_service.search_notes(
                 query=search_query,
                 user_id=current_user.id,
-                n_results=50
+                n_results=50,
+                min_score=MIN_SEARCH_SCORE
             )
             note_ids = [result['note_id'] for result in search_results]
-            if note_ids:
-                query = query.filter(Note.id.in_(note_ids))
-            else:
-                # No semantic matches found
-                query = query.filter(False)  # Return empty result
+            # Notes that contain the exact words always count as matches
+            query = query.filter(Note.id.in_(note_ids) | text_matches(search_query))
         else:
             # Fallback to SQL text search
-            query = query.filter(
-                Note.title.contains(search_query) | 
-                Note.content.contains(search_query)
-            )
+            query = query.filter(text_matches(search_query))
     
     # Pagination
     notes = query.order_by(Note.updated_at.desc()).paginate(
@@ -130,12 +147,17 @@ def create_note():
         full_path, relative_path = result
         
         # Extract and clean text from image
-        extracted_text, confidence_score = text_extraction_service.extract_text_from_image(full_path)
+        extraction_error = None
+        try:
+            extracted_text, confidence_score = text_extraction_service.extract_text_from_image(full_path)
+            if not extracted_text or extracted_text == "No text found in image":
+                extraction_error = 'No text could be extracted from the image'
+        except TextExtractionError as e:
+            extraction_error = str(e)
         
-        if not extracted_text or extracted_text.startswith('Error') or extracted_text == "No text found in image":
-            flash('No text could be extracted from the image', 'error')
+        if extraction_error:
+            flash(extraction_error, 'error')
             # Clean up uploaded file
-            import os
             if os.path.exists(full_path):
                 os.remove(full_path)
             return render_template('notes/create.html', subjects=get_user_subjects())
@@ -240,7 +262,11 @@ def auto_process_image():
         full_path, relative_path = result
         
         # Extract text from image
-        extracted_text, confidence_score = text_extraction_service.extract_text_from_image(full_path)
+        try:
+            extracted_text, confidence_score = text_extraction_service.extract_text_from_image(full_path)
+        except TextExtractionError as e:
+            os.remove(full_path)
+            return jsonify({'error': str(e)}), 502
         
         if not extracted_text.strip():
             return jsonify({'error': 'No text could be extracted from the image'}), 400
@@ -409,17 +435,14 @@ def delete_note(note_id):
         user_id=current_user.id
     ).first_or_404()
     
+    image_path = note.original_image_path
+    
     try:
-        # Remove from vector database
-        vector_service.remove_note_embeddings(note_id)
-        
-        # Delete image file if exists
-        if note.original_image_path and os.path.exists(note.original_image_path):
-            os.remove(note.original_image_path)
-        
         # Delete note from database
         db.session.delete(note)
         db.session.commit()
+        
+        remove_note_data(note_id, image_path)
         
         flash('Note deleted successfully!', 'success')
         
@@ -453,8 +476,17 @@ def api_search():
             query=query,
             user_id=current_user.id,
             n_results=10,
-            subject_filter=subject_filter
+            subject_filter=subject_filter,
+            min_score=MIN_SEARCH_SCORE
         )
+        
+        # Notes that contain the exact words always count as matches
+        found_ids = [r['note_id'] for r in search_results]
+        exact_query = Note.query.filter_by(user_id=current_user.id).filter(text_matches(query))
+        if subject_id:
+            exact_query = exact_query.filter_by(subject_id=subject_id)
+        for note in exact_query.filter(Note.id.notin_(found_ids)).limit(10 - len(found_ids)):
+            search_results.append({'note_id': note.id, 'relevance_score': None})
         
         # Get full note objects
         if search_results:
@@ -479,9 +511,7 @@ def api_search():
         if subject_id:
             query_filter = query_filter.filter_by(subject_id=subject_id)
         
-        notes = query_filter.filter(
-            Note.title.contains(query) | Note.content.contains(query)
-        ).limit(10).all()
+        notes = query_filter.filter(text_matches(query)).limit(10).all()
         
         for note in notes:
             results.append({

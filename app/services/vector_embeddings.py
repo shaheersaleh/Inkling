@@ -20,6 +20,10 @@ try:
 except ImportError:
     pass
 
+# Lowest similarity that counts as a match when searching notes. With
+# all-MiniLM-L6-v2, unrelated notes usually score below this.
+MIN_SEARCH_SCORE = 0.2
+
 class VectorEmbeddingService:
     def __init__(self):
         self.client = None
@@ -200,7 +204,7 @@ class VectorEmbeddingService:
             return False
     
     def search_notes(self, query: str, user_id: int, n_results: int = 10,
-                    subject_filter: str = None) -> List[Dict[str, Any]]:
+                    subject_filter: str = None, min_score: float = None) -> List[Dict[str, Any]]:
         """
         Search for relevant notes using semantic similarity
         
@@ -209,6 +213,7 @@ class VectorEmbeddingService:
             user_id (int): User ID to filter results
             n_results (int): Maximum number of results
             subject_filter (str): Optional subject filter
+            min_score (float): Optional lowest relevance score to include
             
         Returns:
             List[Dict]: Search results with note info and relevance scores
@@ -251,6 +256,9 @@ class VectorEmbeddingService:
             )):
                 note_id = metadata['note_id']
                 relevance_score = 1 - distance  # Convert distance to similarity
+                
+                if min_score is not None and relevance_score < min_score:
+                    continue
                 
                 if note_id not in note_results or relevance_score > note_results[note_id]['relevance_score']:
                     note_results[note_id] = {

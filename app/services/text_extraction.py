@@ -4,6 +4,10 @@ from PIL import Image
 import io
 import logging
 import ollama
+from google.api_core import exceptions as google_exceptions
+
+class TextExtractionError(Exception):
+    """Raised when text extraction fails. The message is safe to show to users."""
 
 class TextExtractionService:
     def __init__(self):
@@ -48,9 +52,14 @@ class TextExtractionService:
             
         Returns:
             tuple: (extracted_text, confidence_score)
+
+        Raises:
+            TextExtractionError: If Google Cloud Vision can't be used or fails
         """
         if not self.enabled:
-            return "Text extraction service not available", 0.0
+            raise TextExtractionError(
+                'Google Cloud Vision is not set up. Add your Google credentials and restart the app.'
+            )
         
         try:
             # Read and process the image
@@ -86,7 +95,22 @@ class TextExtractionService:
             
         except Exception as e:
             logging.error(f"Error extracting text from image: {e}")
-            return f"Error extracting text: {str(e)}", 0.0
+            if self._is_credentials_error(e):
+                raise TextExtractionError(
+                    'Google Cloud Vision rejected the API key or credentials. '
+                    'Check them, and check that the Vision API is enabled for your project.'
+                ) from e
+            raise TextExtractionError(
+                'Google Cloud Vision could not process the image. Please try again.'
+            ) from e
+
+    @staticmethod
+    def _is_credentials_error(error):
+        """Return True if Google refused the request because of the key or credentials"""
+        if isinstance(error, (google_exceptions.Unauthenticated, google_exceptions.PermissionDenied)):
+            return True
+        # An invalid API key comes back as a generic 400 error
+        return isinstance(error, google_exceptions.InvalidArgument) and 'API key' in str(error)
     
     def clean_text_with_llama(self, text: str) -> str:
         """

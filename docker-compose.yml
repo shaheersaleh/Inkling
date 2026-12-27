@@ -7,8 +7,9 @@ services:
       - "5000:5000"
     environment:
       - FLASK_ENV=production
+      - PORT=5000
       - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-in-production}
-      - DATABASE_URL=sqlite:///instance/notes_app.db
+      - DATABASE_URL=sqlite:///notes_app.db
       - GOOGLE_APPLICATION_CREDENTIALS=/app/google-credentials.json
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_MODEL=llama3
@@ -18,7 +19,8 @@ services:
       - ./vector_db:/app/vector_db
       - ./google-credentials.json:/app/google-credentials.json:ro
     depends_on:
-      - ollama
+      ollama:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - notesapp-network
@@ -36,12 +38,21 @@ services:
     restart: unless-stopped
     networks:
       - notesapp-network
-    # Pull llama3 model on startup
-    command: >
-      sh -c "ollama serve &
-             sleep 10 &&
-             ollama pull llama3 &&
-             wait"
+    # The app checks for Ollama only when it starts, so it waits for this check
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    # Start the server, then pull the llama3 model (the image's own entrypoint
+    # is "ollama", so it has to be replaced to run a shell)
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama serve &
+        until ollama list > /dev/null 2>&1; do sleep 1; done
+        ollama pull llama3 || echo "Could not download llama3"
+        wait
 
   # ChromaDB service (optional - if you want separate vector DB)
   chromadb:

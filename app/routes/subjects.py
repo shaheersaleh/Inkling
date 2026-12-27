@@ -2,6 +2,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from app.models import Subject
 from app import db
+from app.routes.notes import remove_note_data
 
 subjects_bp = Blueprint('subjects', __name__)
 
@@ -102,10 +103,16 @@ def delete_subject(subject_id):
         user_id=current_user.id
     ).first_or_404()
     
+    deleted_notes = [(note.id, note.original_image_path) for note in subject.notes]
+    
     try:
         # Delete associated notes will be handled by cascade
         db.session.delete(subject)
         db.session.commit()
+        
+        for note_id, image_path in deleted_notes:
+            remove_note_data(note_id, image_path)
+        
         flash('Subject deleted successfully!', 'success')
     except Exception as e:
         db.session.rollback()
