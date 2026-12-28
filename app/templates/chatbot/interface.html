@@ -238,6 +238,7 @@ function deleteChat(chatId, event) {
                 // If this was the current chat, clear the interface
                 if (currentChatId === chatId) {
                     currentChatId = null;
+                    resetChatTitle();
                     document.getElementById('chat-messages').innerHTML = '';
                     window.history.pushState({}, '', '/chatbot');
                 }

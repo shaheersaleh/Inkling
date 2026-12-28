@@ -19,7 +19,7 @@ text_extraction_service = TextExtractionService()
 classification_service = SubjectClassificationService()
 vector_service = VectorEmbeddingService()
 
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff'}
+ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'webp'}
 
 def allowed_file(filename):
     return '.' in filename and \
@@ -138,6 +138,10 @@ def create_note():
         
         if not image_file or not image_file.filename:
             flash('Please upload an image', 'error')
+            return render_template('notes/create.html', subjects=get_user_subjects())
+        
+        if not allowed_file(image_file.filename):
+            flash('This file type is not supported. Please upload a JPG or PNG photo.', 'error')
             return render_template('notes/create.html', subjects=get_user_subjects())
         
         # Get user subjects for classification
