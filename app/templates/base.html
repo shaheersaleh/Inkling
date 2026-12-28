@@ -202,9 +202,9 @@
     <!-- Flash Messages -->
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
-            <div class="fixed top-4 right-4 z-50 space-y-2">
+            <div class="fixed top-20 right-4 z-50 space-y-2">
                 {% for category, message in messages %}
-                    <div class="alert-inkling-{{ category }} max-w-sm rounded-lg shadow-lg p-4 backdrop-blur-sm">
+                    <div class="flash-message alert-inkling-{{ category }} max-w-sm rounded-lg shadow-lg p-4 bg-white text-gray-900">
                         <div class="flex">
                             <div class="flex-shrink-0">
                                 {% if category == 'success' %}
@@ -257,7 +257,7 @@
 
         // Auto-hide flash messages
         setTimeout(() => {
-            document.querySelectorAll('.alert').forEach(alert => {
+            document.querySelectorAll('.flash-message').forEach(alert => {
                 alert.style.opacity = '0';
                 alert.style.transition = 'opacity 0.5s';
                 setTimeout(() => alert.remove(), 500);

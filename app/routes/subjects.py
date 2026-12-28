@@ -2,6 +2,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from app.models import Subject
 from app import db
+from app.routes.notes import remove_note_data, vector_service
 
 subjects_bp = Blueprint('subjects', __name__)
 
@@ -80,12 +81,22 @@ def edit_subject(subject_id):
             flash('Subject with this name already exists', 'error')
             return render_template('subjects/edit.html', subject=subject)
         
+        name_changed = subject.name != name
         subject.name = name
         subject.description = description
         subject.color = color
         
         try:
             db.session.commit()
+            
+            # The search index stores the subject name with each note
+            if name_changed:
+                for note in subject.notes:
+                    vector_service.add_note_embeddings(
+                        note.id, note.title, note.content, name, current_user.id,
+                        note.created_at.strftime('%b %d, %Y')
+                    )
+            
             flash('Subject updated successfully!', 'success')
             return redirect(url_for('subjects.list_subjects'))
         except Exception as e:
@@ -102,10 +113,16 @@ def delete_subject(subject_id):
         user_id=current_user.id
     ).first_or_404()
     
+    deleted_notes = [(note.id, note.original_image_path) for note in subject.notes]
+    
     try:
         # Delete associated notes will be handled by cascade
         db.session.delete(subject)
         db.session.commit()
+        
+        for note_id, image_path in deleted_notes:
+            remove_note_data(note_id, image_path)
+        
         flash('Subject deleted successfully!', 'success')
     except Exception as e:
         db.session.rollback()

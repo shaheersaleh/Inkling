@@ -66,7 +66,9 @@
                            class="text-gray-400 hover:text-gray-600" title="Edit">
                             <i class="fas fa-edit"></i>
                         </a>
-                        <button onclick="confirmDelete('{{ subject.name }}', '{{ url_for('subjects.delete_subject', subject_id=subject.id) }}')" 
+                        <button data-subject-name="{{ subject.name }}"
+                                data-delete-url="{{ url_for('subjects.delete_subject', subject_id=subject.id) }}"
+                                onclick="confirmDelete(this.dataset.subjectName, this.dataset.deleteUrl)"
                                 class="text-gray-400 hover:text-red-600" title="Delete">
                             <i class="fas fa-trash"></i>
                         </button>

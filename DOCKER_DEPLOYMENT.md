@@ -77,7 +77,7 @@ Edit `.env` file:
 SECRET_KEY=your-secure-key-here
 
 # Database
-DATABASE_URL=sqlite:///instance/notes_app.db
+DATABASE_URL=sqlite:///notes_app.db
 
 # Google Cloud
 GOOGLE_APPLICATION_CREDENTIALS=/app/google-credentials.json

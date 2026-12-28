@@ -90,14 +90,22 @@ def ask_question():
         if not question:
             return jsonify({'error': 'Question cannot be empty'}), 400
         
-        # Get or create chat
+        # Do the slow AI work before writing anything. SQLite allows one writer at
+        # a time, so an open transaction here would block edits to notes.
         chat = None
         if chat_id:
             chat = Chat.query.filter_by(id=chat_id, user_id=current_user.id).first()
         
+        title = None if chat else chatbot_service.generate_chat_title(question)
+        
+        # Get answer from RAG service
+        result = chatbot_service.search_and_answer(
+            question=question,
+            user_id=current_user.id
+        )
+        
+        # Create a new chat with the AI-generated title if there isn't one yet
         if not chat:
-            # Create new chat with AI-generated title
-            title = chatbot_service.generate_chat_title(question)
             chat = Chat(user_id=current_user.id, title=title)
             db.session.add(chat)
             db.session.flush()  # Get the ID
@@ -109,12 +117,6 @@ def ask_question():
             is_user=True
         )
         db.session.add(user_message)
-        
-        # Get answer from RAG service
-        result = chatbot_service.search_and_answer(
-            question=question,
-            user_id=current_user.id
-        )
         
         # Save AI response
         ai_message = ChatMessage(
