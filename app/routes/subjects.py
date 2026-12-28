@@ -2,7 +2,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from app.models import Subject
 from app import db
-from app.routes.notes import remove_note_data
+from app.routes.notes import remove_note_data, vector_service
 
 subjects_bp = Blueprint('subjects', __name__)
 
@@ -81,12 +81,22 @@ def edit_subject(subject_id):
             flash('Subject with this name already exists', 'error')
             return render_template('subjects/edit.html', subject=subject)
         
+        name_changed = subject.name != name
         subject.name = name
         subject.description = description
         subject.color = color
         
         try:
             db.session.commit()
+            
+            # The search index stores the subject name with each note
+            if name_changed:
+                for note in subject.notes:
+                    vector_service.add_note_embeddings(
+                        note.id, note.title, note.content, name, current_user.id,
+                        note.created_at.strftime('%b %d, %Y')
+                    )
+            
             flash('Subject updated successfully!', 'success')
             return redirect(url_for('subjects.list_subjects'))
         except Exception as e:

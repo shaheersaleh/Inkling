@@ -75,12 +75,22 @@ def remove_note_data(note_id, image_path):
     except OSError as e:
         logging.error(f"Could not remove image {full_path}: {e}")
 
+SORT_ORDERS = {
+    'updated_desc': Note.updated_at.desc(),
+    'created_desc': Note.created_at.desc(),
+    'title_asc': db.func.lower(Note.title).asc(),
+    'title_desc': db.func.lower(Note.title).desc(),
+}
+
 @notes_bp.route('/notes')
 @login_required
 def list_notes():
     page = request.args.get('page', 1, type=int)
     subject_id = request.args.get('subject_id', type=int)
     search_query = request.args.get('q', '')
+    sort = request.args.get('sort', 'updated_desc')
+    if sort not in SORT_ORDERS:
+        sort = 'updated_desc'
     
     # Base query
     query = Note.query.filter_by(user_id=current_user.id)
@@ -106,7 +116,7 @@ def list_notes():
             query = query.filter(text_matches(search_query))
     
     # Pagination
-    notes = query.order_by(Note.updated_at.desc()).paginate(
+    notes = query.order_by(SORT_ORDERS[sort], Note.id.desc()).paginate(
         page=page, per_page=10, error_out=False
     )
     
@@ -117,7 +127,8 @@ def list_notes():
                          notes=notes, 
                          subjects=subjects,
                          current_subject_id=subject_id,
-                         search_query=search_query)
+                         search_query=search_query,
+                         sort=sort)
 
 @notes_bp.route('/notes/create', methods=['GET', 'POST'])
 @login_required

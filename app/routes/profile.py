@@ -1,10 +1,12 @@
 from flask import Blueprint, render_template, request, flash, redirect, url_for, current_app, send_file, Response
-from flask_login import login_required, current_user
+from flask_login import login_required, current_user, logout_user
 from werkzeug.utils import secure_filename
 import os
 import io
+from datetime import datetime
 from app import db
-from app.models import User
+from app.models import User, Chat
+from app.routes.notes import remove_note_data
 
 profile = Blueprint('profile', __name__)
 
@@ -18,7 +20,8 @@ def allowed_file(filename):
 @login_required
 def view_profile():
     """Display user profile page"""
-    return render_template('profile/view.html', user=current_user)
+    days_active = (datetime.utcnow() - current_user.created_at).days
+    return render_template('profile/view.html', user=current_user, days_active=days_active)
 
 @profile.route('/profile/edit', methods=['GET', 'POST'])
 @login_required
@@ -36,6 +39,16 @@ def edit_profile():
                     return render_template('profile/edit.html', user=current_user)
                 
                 current_user.username = new_username
+            
+            new_email = request.form.get('email', '').strip()
+            if new_email and new_email != current_user.email:
+                # Check if email is already registered
+                if User.query.filter(User.email == new_email, User.id != current_user.id).first():
+                    db.session.rollback()
+                    flash('Email already registered. Please use a different one.', 'danger')
+                    return render_template('profile/edit.html', user=current_user)
+                
+                current_user.email = new_email
             
             # Handle profile image upload
             if 'profile_image' in request.files:
@@ -62,9 +75,6 @@ def edit_profile():
                     current_user.profile_image_data = image_data
                     current_user.profile_image_mimetype = file.content_type
             
-            # Update other profile fields
-            current_user.email = request.form.get('email', current_user.email)
-            
             db.session.commit()
             flash('Profile updated successfully!', 'success')
             return redirect(url_for('profile.view_profile'))
@@ -87,9 +97,19 @@ def delete_profile():
             if os.path.exists(image_path):
                 os.remove(image_path)
         
-        # Delete user account
-        db.session.delete(current_user)
+        user = current_user._get_current_object()
+        deleted_notes = [(note.id, note.original_image_path) for note in user.notes]
+        
+        # Delete user account. Chats have to go too: SQLite can give this ID to
+        # the next account, which would then see them.
+        for chat in Chat.query.filter_by(user_id=user.id).all():
+            db.session.delete(chat)
+        db.session.delete(user)
         db.session.commit()
+        logout_user()
+        
+        for note_id, image_path in deleted_notes:
+            remove_note_data(note_id, image_path)
         
         flash('Your account has been deleted successfully.', 'info')
         return redirect(url_for('auth.login'))
