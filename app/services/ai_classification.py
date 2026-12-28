@@ -1,5 +1,7 @@
+import json
 import ollama
 import logging
+import re
 from typing import List, Optional, Dict, Tuple
 from datetime import datetime
 
@@ -219,6 +221,26 @@ class SubjectClassificationService:
         
         return None
 
+    @staticmethod
+    def _parse_notes_json(response_text: str) -> List[Dict[str, str]]:
+        """Find the list of notes in a reply, ignoring any text around it. Returns [] if there is none."""
+        # strict=False accepts line breaks inside strings, which LLaMA3 often leaves unescaped
+        decoder = json.JSONDecoder(strict=False)
+        for match in re.finditer(r'\[', response_text):
+            try:
+                items, _ = decoder.raw_decode(response_text, match.start())
+            except json.JSONDecodeError:
+                continue
+            notes = [
+                item for item in items
+                if isinstance(item, dict)
+                and isinstance(item.get('subject'), str)
+                and isinstance(item.get('content'), str) and item['content'].strip()
+            ]
+            if notes:
+                return notes
+        return []
+
     def classify_multi_subject_text(self, text: str, available_subjects: List[str]) -> List[Dict[str, str]]:
         """
         Analyze text and split it into multiple notes if it contains content for different subjects
@@ -279,31 +301,24 @@ class SubjectClassificationService:
                 }}
             ]"""
 
-            response = ollama.chat(
-                model=self.model_name,
-                messages=[
-                    {
-                        'role': 'user',
-                        'content': prompt
-                    }
-                ]
-            )
+            # LLaMA3 sometimes wraps the JSON in text that can't be read, so ask again once
+            result = None
+            for attempt in range(2):
+                response = ollama.chat(
+                    model=self.model_name,
+                    messages=[
+                        {
+                            'role': 'user',
+                            'content': prompt
+                        }
+                    ]
+                )
+                result = self._parse_notes_json(response['message']['content'])
+                if result:
+                    break
+                logging.warning(f"Could not read the notes in LLaMA3's reply (attempt {attempt + 1})")
             
-            response_text = response['message']['content'].strip()
-            
-            # Clean up the response to ensure valid JSON
-            # Remove any text before the first '[' or after the last ']'
-            start_idx = response_text.find('[')
-            end_idx = response_text.rfind(']')
-            
-            if start_idx != -1 and end_idx != -1:
-                response_text = response_text[start_idx:end_idx+1]
-            
-            # Try to parse JSON response
-            import json
-            try:
-                result = json.loads(response_text)
-                
+            if result:
                 # Validate and clean the result
                 validated_result = []
                 for item in result:
@@ -329,7 +344,7 @@ class SubjectClassificationService:
                                     logging.info(f"No match found for '{original_subject}', using General")
                         
                         # Generate title if not provided or invalid
-                        title = item.get('title', '').strip()
+                        title = str(item.get('title') or '').strip()
                         
                         # Remove subject prefix completely if it exists
                         if title.startswith(f"{subject} - "):
@@ -361,8 +376,7 @@ class SubjectClassificationService:
                 
                 return validated_result
                 
-            except json.JSONDecodeError:
-                logging.error(f"Failed to parse JSON response from LLaMA3: {response_text}")
+            else:
                 # Fallback: treat as single subject
                 subject = self.classify_subject(text, available_subjects) or "General"
                 content_words = text.strip().split()
