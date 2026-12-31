@@ -3,8 +3,11 @@ from google.cloud import vision
 from PIL import Image
 import io
 import logging
+import re
+from difflib import SequenceMatcher
 import ollama
 from google.api_core import exceptions as google_exceptions
+from .reading_order import text_in_reading_order
 
 class TextExtractionError(Exception):
     """Raised when text extraction fails. The message is safe to show to users."""
@@ -83,6 +86,8 @@ class TextExtractionService:
             
             # Get the full text (first annotation contains all text)
             full_text = annotations.text_annotations[0].description
+            # Google often mixes up the order of handwritten lines, so rebuild it from the word positions
+            full_text = text_in_reading_order(annotations.full_text_annotation) or full_text
             confidence = 0.95  # Default confidence for text detection
             
             # Use LLaMA3 for text cleaning if available, otherwise use basic formatting
@@ -114,35 +119,32 @@ class TextExtractionService:
     
     def clean_text_with_llama(self, text: str) -> str:
         """
-        Use LLaMA3 to clean and format extracted text into proper sentences
+        Use LLaMA3 to correct misread words, without rewriting the note
+        
+        LLaMA3 only lists the words it thinks are wrong. The lines themselves are never
+        replaced, so it can't add, drop or reword anything.
         
         Args:
             text (str): Raw extracted text from OCR
             
         Returns:
-            str: Cleaned and formatted text
+            str: The same lines with misread words corrected
         """
         if not text or not text.strip() or not self.ollama_enabled:
             return self.format_to_sentences(text)
         
+        lines = [line.strip() for line in text.split('\n') if line.strip()]
+        numbered_lines = '\n'.join(f"{number}. {line}" for number, line in enumerate(lines, 1))
+        
         try:
-            prompt = f"""
-            You are a text cleaning assistant. The following text was extracted from a handwritten note using OCR. Clean it up and format it into proper, readable sentences while preserving all the meaningful content.
+            prompt = f"""Below are numbered lines of text that a computer read from a handwritten note. Some letters were misread, so a few words are wrong.
 
-            Rules:
-            1. Fix spelling errors and OCR mistakes
-            2. Form complete, grammatically correct sentences
-            3. Preserve all the original meaning and information
-            4. Use proper punctuation and capitalization
-            5. Remove any nonsensical OCR artifacts
-            6. If bullet points or lists are detected, format them properly
-            7. Do NOT add any new information or interpretation
-            8. Return ONLY the cleaned text with NO prefixes, explanations, or additional commentary
+List only the words that are clearly misread, one per line, in this format:
+line number | wrong word | correct word
 
-            Raw text to clean:
-            {text}
+Use the rest of the note to work out what was meant. Leave out names, abbreviations, numbers and words you are not sure about. If nothing is wrong, reply NONE. Do not explain anything.
 
-            Cleaned text:"""
+{numbered_lines}"""
 
             response = ollama.chat(
                 model="llama3",
@@ -151,37 +153,34 @@ class TextExtractionService:
                         'role': 'user',
                         'content': prompt
                     }
-                ]
+                ],
+                options={'temperature': 0}
             )
             
-            cleaned_text = response['message']['content'].strip()
-            
-            # Remove common prefixes that LLaMA might add
-            prefixes_to_remove = [
-                "Here is the cleaned text:",
-                "Here's the cleaned text:",
-                "Cleaned text:",
-                "The cleaned text is:",
-                "Here is the text:",
-                "Here's the text:"
-            ]
-            
-            for prefix in prefixes_to_remove:
-                if cleaned_text.startswith(prefix):
-                    cleaned_text = cleaned_text[len(prefix):].strip()
-                    break
-            
-            # Fallback to basic formatting if LLaMA response is empty or too different
-            if not cleaned_text or len(cleaned_text) < len(text) * 0.3:
-                logging.warning("LLaMA3 text cleaning produced insufficient output, falling back to basic formatting")
-                return self.format_to_sentences(text)
-            
-            return cleaned_text
+            for reply_line in response['message']['content'].split('\n'):
+                match = re.match(r'\W*(?:line )?(\d+)\W*\|\s*(\S+)\s*\|\s*(\S+)\s*\|?\s*$', reply_line, re.IGNORECASE)
+                if match and 1 <= int(match[1]) <= len(lines):
+                    index = int(match[1]) - 1
+                    lines[index] = self._correct_word(lines[index], match[2], match[3])
             
         except Exception as e:
             logging.error(f"Error cleaning text with LLaMA3: {e}")
-            # Fallback to basic sentence formatting
-            return self.format_to_sentences(text)
+        
+        return '\n'.join(lines)
+    
+    @staticmethod
+    def _correct_word(line: str, wrong: str, correct: str) -> str:
+        """Replace a misread word in a line, but only if the correction is close to what was read"""
+        wrong = re.sub(r"^[^\w']+|[^\w']+$", '', wrong)
+        correct = re.sub(r"^[^\w']+|[^\w']+$", '', correct)
+        
+        # Short words and numbers are too easy to get wrong
+        if len(wrong) < 4 or not correct or re.search(r'\d', wrong + correct):
+            return line
+        if SequenceMatcher(None, wrong.lower(), correct.lower()).ratio() < 0.7:
+            return line
+        
+        return re.sub(rf"(?<![\w']){re.escape(wrong)}(?![\w'])", lambda _: correct, line, flags=re.IGNORECASE)
     
     def format_to_sentences(self, text: str) -> str:
         """

@@ -235,11 +235,34 @@ class SubjectClassificationService:
                 item for item in items
                 if isinstance(item, dict)
                 and isinstance(item.get('subject'), str)
-                and isinstance(item.get('content'), str) and item['content'].strip()
+                and str(item.get('first_line')).strip().isdigit()
+                and str(item.get('last_line')).strip().isdigit()
             ]
             if notes:
                 return notes
         return []
+
+    @staticmethod
+    def _add_note_content(notes: List[Dict], lines: List[str]) -> List[Dict]:
+        """Copy the lines of each note from the original text, so that every line ends up in exactly one note"""
+        # Start each note at its first line and end it where the next one starts
+        starts = {}
+        for note in sorted(notes, key=lambda note: int(note['first_line'])):
+            first_line = int(note['first_line'])
+            if 1 <= first_line <= len(lines):
+                starts.setdefault(first_line - 1, note)
+        
+        result = []
+        for start, note in sorted(starts.items()):
+            if result and result[-1]['subject'].strip().lower() == note['subject'].strip().lower():
+                continue  # Same subject carries on, so keep it as one note
+            result.append({**note, 'start': start})
+        
+        for i, note in enumerate(result):
+            start = note['start'] if i else 0
+            end = result[i + 1]['start'] if i + 1 < len(result) else len(lines)
+            note['content'] = '\n'.join(lines[start:end])
+        return result
 
     def classify_multi_subject_text(self, text: str, available_subjects: List[str]) -> List[Dict[str, str]]:
         """
@@ -257,6 +280,8 @@ class SubjectClassificationService:
         
         try:
             subjects_list = ", ".join(available_subjects)
+            lines = [line.strip() for line in text.split('\n') if line.strip()]
+            numbered_lines = '\n'.join(f"{number}. {line}" for number, line in enumerate(lines, 1))
             current_date = datetime.now().strftime("%A, %B %d, %Y")
             
             prompt = f"""
@@ -264,46 +289,41 @@ class SubjectClassificationService:
 
             Available subjects (use EXACTLY these names): {subjects_list}
 
-            Text to analyze:
-            {text}
+            Text to analyze, with a number before each line:
+{numbered_lines}
+
+            Most notes are about one subject, so return a single entry unless there are clearly separate topics.
 
             Instructions:
             1. If the text relates to only ONE subject:
-               - Return a single entry with the EXACT subject name from the list above
-               - Use the entire text as content
-               - Generate a descriptive title WITHOUT including the subject name
+               - Return a single entry that covers line 1 to line {len(lines)}
 
             2. If the text relates to MULTIPLE subjects:
-               - Split the text into separate sections for each subject
-               - Use EXACTLY the subject names from this list: {subjects_list}
-               - Each section should contain only content relevant to that subject
-               - Generate appropriate titles for each section WITHOUT subject names
-               - Preserve all original content (don't lose any information)
+               - Return one entry for each subject, with the first and last line of its section
+               - Start a new section only where the subject clearly changes, not at every heading or unclear line
+               - Every line must belong to exactly one section
 
-            3. For each note, generate a descriptive title WITHOUT including the subject name. Focus on the main topic or content of that section.
+            3. For each entry, generate a descriptive title WITHOUT including the subject name. Focus on the main topic or content of that section.
 
             4. If no subject matches well, use "General" as the subject
 
             5. CRITICAL: Only use these exact subject names: {subjects_list} or "General"
 
-            IMPORTANT: Return ONLY valid JSON in this EXACT format. Do not include any explanations, prefixes, or additional text:
+            IMPORTANT: Do not repeat the text. Return ONLY valid JSON in this EXACT format. Do not include any explanations, prefixes, or additional text:
 
             [
                 {{
                     "subject": "EXACT_SUBJECT_NAME_FROM_LIST",
                     "title": "Descriptive Title Without Subject Name",
-                    "content": "Relevant content for this subject"
-                }},
-                {{
-                    "subject": "Another Subject",
-                    "title": "Another Title", 
-                    "content": "Content for second subject"
+                    "first_line": 1,
+                    "last_line": {len(lines)}
                 }}
             ]"""
 
             # LLaMA3 sometimes wraps the JSON in text that can't be read, so ask again once
             result = None
             for attempt in range(2):
+                # Take the steadiest answer first, and allow a different one the second time
                 response = ollama.chat(
                     model=self.model_name,
                     messages=[
@@ -311,9 +331,10 @@ class SubjectClassificationService:
                             'role': 'user',
                             'content': prompt
                         }
-                    ]
+                    ],
+                    options={'temperature': 0 if attempt == 0 else 0.8}
                 )
-                result = self._parse_notes_json(response['message']['content'])
+                result = self._add_note_content(self._parse_notes_json(response['message']['content']), lines)
                 if result:
                     break
                 logging.warning(f"Could not read the notes in LLaMA3's reply (attempt {attempt + 1})")
